@@ -3,6 +3,9 @@ import { Upload, FileText, X, Check, AlertCircle } from 'lucide-react';
 import { extractTextWithOCRSpace } from '../utils/ocrSpace';
 import { collection, getDocs, addDoc, Timestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
+import AddRecordModal from "../components/AddRecordModal"; // ✅ import your modal
+// 🔹 STEP 1 (part A): we’ll use HealthRecord typing for prefill/onSave
+import { HealthRecord } from '../types'; // <-- added
 
 const AnalyzeDocuments: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
@@ -14,18 +17,25 @@ const AnalyzeDocuments: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  useEffect(() => {
-    const fetchDocs = async () => {
-      const snapshot = await getDocs(collection(db, 'healthRecords'));
-      const docs = snapshot.docs
-        .map(doc => doc.data())
-        .filter(doc => doc.userId === auth.currentUser?.uid && doc.fileUrl);
+  // 🔹 STEP 1 (part B): New state for structured JSON + modal + prefill
+  const [structuredResult, setStructuredResult] = useState<any | null>(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [prefill, setPrefill] = useState<Omit<HealthRecord, 'id'> | null>(null);
 
-      setSavedDocs(docs);
-    };
+useEffect(() => {
+  const fetchDocs = async () => {
+    if (!auth.currentUser) return;
 
-    fetchDocs();
-  }, []);
+    const uid = auth.currentUser.uid;
+    const userRecordsRef = collection(db, 'healthRecords', uid, 'records');
+    const snapshot = await getDocs(userRecordsRef);
+    const docs = snapshot.docs.map(doc => doc.data());
+
+    setSavedDocs(docs.filter(doc => doc.fileUrl));
+  };
+
+  fetchDocs();
+}, []);
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -70,12 +80,34 @@ const AnalyzeDocuments: React.FC = () => {
     }
   };
 
+  // 🔹 STEP 2: helper to call your Firebase HTTPS Function (Gemini)
+  // NOTE: you need a Hosting rewrite or the full function URL. See notes after the code.
+    const callGeminiAnalysis = async (ocrText: string) => {
+    const API_URL =
+    import.meta.env.VITE_API_URL || '/api/analyzeWithGemini';
+
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: ocrText }),
+    });
+
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`Gemini function error: ${res.status} ${err}`);
+    }
+    return res.json();
+  };
+
+  // 🔹 STEP 3: update analyze flow to call Gemini and build prefill
   const analyzeDocuments = async () => {
     if (files.length === 0) return;
 
     setIsAnalyzing(true);
     setAnalysisComplete(false);
     setAnalysisResults(null);
+    setStructuredResult(null);
+    setPrefill(null);
 
     try {
       const ocrTexts = await Promise.all(
@@ -86,6 +118,47 @@ const AnalyzeDocuments: React.FC = () => {
       );
 
       const combinedText = ocrTexts.join('\n\n');
+
+      // 👉 Call Gemini Cloud Function with OCR text
+      const geminiJson = await callGeminiAnalysis(combinedText);
+      setStructuredResult(geminiJson);
+
+      // Build prefill for AddRecordModal from Gemini JSON (best-effort parsing)
+      const toNum = (v: any): number | undefined => {
+        if (typeof v === 'number') return v;
+        if (typeof v === 'string') {
+          const m = v.match(/-?\d+(\.\d+)?/);
+          return m ? parseFloat(m[0]) : undefined;
+        }
+        return undefined;
+      };
+
+      const bpStr: string | undefined = geminiJson?.metrics?.blood_pressure;
+      let systolic = 0, diastolic = 0;
+      if (typeof bpStr === 'string') {
+        const [s, d] = bpStr.split('/').map((part: string) => part?.replace(/[^\d.]/g, ''));
+        systolic = s ? parseInt(s, 10) : 0;
+        diastolic = d ? parseInt(d, 10) : 0;
+      }
+
+      // Map Gemini fields -> your HealthRecord shape
+      const candidatePrefill: Omit<HealthRecord, 'id'> = {
+        glucoseLevel: toNum(geminiJson?.metrics?.glucose) ?? 0, // may be missing in your current prompt
+        hba1c: toNum(geminiJson?.metrics?.hba1c) ?? 0,           // may be missing in your current prompt
+        bloodPressure: {
+          systolic,
+          diastolic,
+        },
+        weight: toNum(geminiJson?.metrics?.weight) ?? 0,
+        medications: [], // keep empty; user can edit in modal
+        notes: geminiJson?.analysis || '',
+        date: new Date().toISOString().split('T')[0],
+        userId: auth.currentUser?.uid || '',
+      };
+
+      setPrefill(candidatePrefill);
+
+      // Keep your original raw OCR text (for debugging / legacy button)
       setAnalysisResults(combinedText);
       setAnalysisComplete(true);
     } catch (error) {
@@ -97,6 +170,7 @@ const AnalyzeDocuments: React.FC = () => {
     setIsAnalyzing(false);
   };
 
+  // (existing) save raw analysis to Firestore (legacy)
   const saveAnalysisToHealthRecords = async () => {
   if (!analysisResults || !auth.currentUser) return;
 
@@ -121,6 +195,23 @@ const AnalyzeDocuments: React.FC = () => {
 
   setIsSaving(false);
 };
+
+  // 🔹 STEP 5 (part A): AddRecordModal needs an onSave handler here too
+  const handleAddRecord = async (newRecord: Omit<HealthRecord, 'id'>) => {
+    const user = auth.currentUser;
+    if (!user) return;
+
+    try {
+      const recordsRef = collection(db, 'healthRecords', user.uid, 'records');
+      await addDoc(recordsRef, {
+        ...newRecord,
+        createdAt: Timestamp.now(),
+      });
+      setIsModalOpen(false);
+    } catch (error) {
+      console.error('Error adding document:', error);
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto">
@@ -247,9 +338,29 @@ const AnalyzeDocuments: React.FC = () => {
               </div>
               <div className="ml-3">
                 <h3 className="text-sm font-medium text-green-800">Analysis Complete</h3>
+
+                {/* (legacy) Raw OCR output for reference */}
                 <div className="mt-2 text-sm text-green-700 whitespace-pre-line">
                   {analysisResults}
                 </div>
+
+                {/* 🔹 STEP 4: Structured JSON + Add as Health Record */}
+                {structuredResult && (
+                  <div className="mt-4">
+                    <h4 className="text-sm font-semibold text-green-800">Structured Results (AI)</h4>
+                    <pre className="mt-2 text-xs bg-white border rounded p-3 overflow-x-auto whitespace-pre-wrap">
+{JSON.stringify(structuredResult, null, 2)}
+                    </pre>
+                    <button
+                      onClick={() => setIsModalOpen(true)}
+                      className="mt-3 px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700"
+                    >
+                      Add as Health Record
+                    </button>
+                  </div>
+                )}
+
+                {/* (legacy) Save raw OCR text to records */}
                 <div className="mt-4">
                   <button
                     onClick={saveAnalysisToHealthRecords}
@@ -259,6 +370,7 @@ const AnalyzeDocuments: React.FC = () => {
                     {isSaving ? 'Saving...' : saveSuccess ? 'Saved!' : 'Save to Health Records'}
                   </button>
                 </div>
+
               </div>
             </div>
           </div>
@@ -289,6 +401,16 @@ const AnalyzeDocuments: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* 🔹 STEP 5 (part B): Modal mounted at page bottom */}
+      {isModalOpen && prefill && (
+        <AddRecordModal
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
+          onSave={handleAddRecord}
+          prefill={prefill}
+        />
+      )}
     </div>
   );
 };

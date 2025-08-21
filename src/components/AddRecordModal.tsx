@@ -9,19 +9,35 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   onSave: (newRecord: Omit<HealthRecord, 'id'>) => Promise<void>;
+  prefill?: Partial<HealthRecord>; // ✅ new optional prop
 }
 
-const AddHealthRecordModal: React.FC<Props> = ({ isOpen, onClose, onSave }) => {
+const AddHealthRecordModal: React.FC<Props> = ({ isOpen, onClose, onSave, prefill }) => {
   if (!isOpen) return null;
 
-  const [glucoseLevel, setGlucoseLevel] = useState('');
-  const [hba1c, setHba1c] = useState('');
-  const [systolic, setSystolic] = useState('');
-  const [diastolic, setDiastolic] = useState('');
-  const [weight, setWeight] = useState('');
-  const [medications, setMedications] = useState('');
-  const [notes, setNotes] = useState('');
-  const [document, setDocument] = useState<File | null>(null);
+const [glucoseLevel, setGlucoseLevel] = useState(prefill?.glucoseLevel?.toString() || '');
+const [hba1c, setHba1c] = useState(prefill?.hba1c?.toString() || '');
+const [systolic, setSystolic] = useState(prefill?.bloodPressure?.systolic?.toString() || '');
+const [diastolic, setDiastolic] = useState(prefill?.bloodPressure?.diastolic?.toString() || '');
+const [weight, setWeight] = useState(prefill?.weight?.toString() || '');
+const [medications, setMedications] = useState(prefill?.medications?.join(', ') || '');
+const [notes, setNotes] = useState(prefill?.notes || '');
+
+const [document, setDocument] = useState<File | null>(null);
+
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setGlucoseLevel(prefill?.glucoseLevel?.toString() || '');
+      setHba1c(prefill?.hba1c?.toString() || '');
+      setSystolic(prefill?.bloodPressure?.systolic?.toString() || '');
+      setDiastolic(prefill?.bloodPressure?.diastolic?.toString() || '');
+      setWeight(prefill?.weight?.toString() || '');
+      setMedications(prefill?.medications?.join(', ') || '');
+      setNotes(prefill?.notes || '');
+    }
+  }, [isOpen, prefill]);
+
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
